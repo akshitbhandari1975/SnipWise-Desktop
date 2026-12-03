@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+.bun/
+
+# Build output
+dist/
+build/
+out/
+bin/
+downloads/
+coverage.out
+*.out
+
+# Rust (pre-pivot; source is preserved on the legacy/ui branch, not built)
+target/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+
+# Local runtime data (the SQLite db + captured image assets live in OS app-data,
+# but if anything lands in-repo during dev, ignore it)
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+snip_assets/
+
+# Env / secrets
+!.env.example
+*.pem
+*.key
+
+# Logs
+*.log
+npm-debug.log*
+
+# Tooling artifacts
+graphify-out/
+design-previews/
+
+# Private working plans
+docs/firstplan_supaste.md
+
+# Editor / OS
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# Stray local builds in the repo root (bundles live in dist/)
+/*.exe

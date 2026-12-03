@@ -1,0 +1,82 @@
+name: windows beta candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Numeric beta version, for example 0.2.2
+        required: true
+        type: string
+      update_repository:
+        description: Public GitHub owner/repo that hosts beta release assets
+        required: true
+        default: AkshitBhandariCodes/DownloadSnipWise
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+      - uses: arduino/setup-task@v2
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          version: 3.x
+
+      - name: Install dependencies
+        shell: bash
+        run: bun install --frozen-lockfile
+
+      - name: Test and check formatting
+        shell: bash
+        run: |
+          task test
+          task lint:fmt
+          task lint:ts
+
+      - name: Install Inno Setup and obtain WebView2 bootstrapper
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          $bootstrapper = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebView2Setup.exe'
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $bootstrapper
+          $signature = Get-AuthenticodeSignature $bootstrapper
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            throw 'WebView2 bootstrapper is not signed by Microsoft'
+          }
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler missing' }
+          "SNIPWISE_WEBVIEW2_BOOTSTRAPPER=$bootstrapper" >> $env:GITHUB_ENV
+          "SNIPWISE_ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Build unsigned candidate
+        shell: bash
+        env:
+          SNIPWISE_RELEASE_VERSION: ${{ inputs.version }}
+          SNIPWISE_RELEASE_LOCAL_ONLY: "1"
+          SNIPWISE_UPDATE_PUBLIC_KEY: DHB9XOUId9hsmtxpqymdlUO8AWWWkOVcz0OHKA+pSVw=
+          SNIPWISE_UPDATE_REPOSITORY: ${{ inputs.update_repository }}
+        run: |
+          export SNIPWISE_WEBVIEW2_BOOTSTRAPPER="$(cygpath -u "$SNIPWISE_WEBVIEW2_BOOTSTRAPPER")"
+          export SNIPWISE_ISCC="$(cygpath -u "$SNIPWISE_ISCC")"
+          bash scripts/package-windows-release.sh
+          bash scripts/build-windows-installer.sh
+
+      # This workflow does not publish. Code signing (when available), the
+      # offline Ed25519 manifest signature, clean-PC testing, and release
+      # approval happen after downloading this candidate.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UNSIGNED-CANDIDATE-${{ inputs.version }}
+          path: dist/installer/${{ inputs.version }}/*
+          if-no-files-found: error

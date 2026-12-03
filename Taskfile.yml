@@ -1,0 +1,254 @@
+# Snipwise task runner.
+#
+# Go for the agent and the services, Bun for the TypeScript side. Every task here
+# is a thin wrapper over the real tool, so nothing in this file can drift from
+# what the tools actually do.
+
+version: "3"
+
+# Every Go module in the workspace, defined once.
+#
+# This is a YAML anchor rather than a `vars:` entry on purpose. Task's `for:`
+# cannot consume a templated list -- `for: {{.MODULES}}` fails to parse, and
+# `for: m in {{.MODULES}}` renders the list as "[[./pkg ./agent]]" and then
+# iterates ZERO times, silently. A silent zero-iteration is the worst possible
+# failure for `task test`, so the list has to be a real YAML list that the
+# parser sees. Anchors are resolved at parse time, which is exactly what
+# `for:` needs.
+#
+# Adding a Go module means adding it here and to go.work. Nothing else.
+x-modules: &MODULES
+  - ./pkg
+  - ./gen/go
+  - ./agent
+  - ./services/api
+  - ./services/worker
+  - ./services/sync-gw
+
+vars:
+  COMPOSE: docker compose -f infra/docker/docker-compose.yml
+  VERSION:
+    sh: git describe --tags --always --dirty 2>/dev/null || echo dev
+  # Go's own convention: binaries get no extension off Windows. Task exposes the
+  # host OS as OS (windows / linux / darwin).
+  EXE: '{{if eq OS "windows"}}.exe{{end}}'
+  # env is a function here, not a map: {{env "NAME"}}. Reading through it means a
+  # real environment variable wins over this default, which a plain var would not
+  # allow, since Taskfile vars are consulted before the environment.
+  DATABASE_URL: '{{env "DATABASE_URL" | default "postgres://snipwise:snipwise@localhost:5432/snipwise?sslmode=disable"}}'
+
+tasks:
+  default:
+    desc: List available tasks
+    cmds:
+      - task --list
+
+  # ---------------------------------------------------------------- dev ---
+
+  dev:
+    desc: Run the local stack (api, worker, postgres, redis, minio)
+    deps: [up]
+    cmds:
+      - '{{.COMPOSE}} up --build api worker'
+
+  up:
+    desc: Start dependencies in the background
+    cmds:
+      - '{{.COMPOSE}} up -d postgres redis minio'
+      - '{{.COMPOSE}} ps'
+
+  down:
+    desc: Stop the stack
+    cmds:
+      - '{{.COMPOSE}} down'
+
+  logs:
+    desc: Follow service logs
+    cmds:
+      - '{{.COMPOSE}} logs -f --tail=100'
+
+  reset:
+    desc: Destroy the stack AND its volumes. Destroys all local data.
+    cmds:
+      - '{{.COMPOSE}} down -v'
+    silent: true
+
+  # -------------------------------------------------------------- build ---
+
+  build:
+    desc: Build every Go module
+    cmds:
+      # Modules are addressed by path from the repo root rather than with `dir`.
+      # Two reasons: `dir:` does not receive the loop variable in Task 3.53 and is
+      # silently ignored, and `cd x && go build` would be a second way to spell
+      # the same thing with a shell dependency. go.work is what makes a
+      # root-relative ./pkg/... path valid in the first place.
+      #
+      # No -o flag: `go build ./pkg/...` compiles and discards, which is
+      # cross-platform. Naming /dev/null here broke the whole task on Windows.
+      - for: *MODULES
+        cmd: go build {{.ITEM}}/...
+
+  vet:
+    desc: go vet across every Go module
+    cmds:
+      - for: *MODULES
+        cmd: go vet {{.ITEM}}/...
+
+  build:agent:
+    desc: Build the agent binary into bin/
+    cmds:
+      - mkdir -p bin
+      # Built from the repo root with a module-qualified package path, so the
+      # -o target stays at ./bin rather than resolving inside agent/.
+      #
+      # The version var lives in internal/app, so the -X target is the fully
+      # qualified symbol. "main.version" is ignored SILENTLY by the linker, and
+      # the agent would ship reporting "dev" forever with a green build.
+      - 'go build -trimpath -ldflags "-s -w -X github.com/snipwise/agent/internal/app.Version={{.VERSION}}" -o bin/snipwise-agent{{.EXE}} ./agent/cmd/snipwise-agent'
+
+  # --------------------------------------------------------------- test ---
+
+  test:
+    desc: Run Go tests across the workspace and the TypeScript suite
+    cmds:
+      - for: *MODULES
+        cmd: go test {{.ITEM}}/...
+      - task: test:ts
+
+  test:ts:
+    desc: Run the Bun test suite
+    cmds:
+      - bun test
+
+  test:go:
+    desc: Run Go tests with the race detector (needs cgo; Linux/macOS)
+    cmds:
+      - for: *MODULES
+        cmd: go test -race {{.ITEM}}/...
+
+  test:cover:
+    desc: Go tests with a coverage summary
+    cmds:
+      - for: *MODULES
+        cmd: go test -coverprofile=coverage.out {{.ITEM}}/...
+      - go tool cover -func=pkg/coverage.out
+
+  # --------------------------------------------------------------- lint ---
+
+  lint:
+    desc: gofmt check + golangci-lint + TypeScript typecheck
+    cmds:
+      - task: lint:fmt
+      - task: lint:go
+      - task: lint:ts
+
+  lint:fmt:
+    desc: Fail if any Go file is not gofmt-clean
+    cmds:
+      - |
+        unformatted=$(gofmt -l agent pkg services)
+        if [ -n "$unformatted" ]; then
+          echo "not gofmt-clean:"
+          echo "$unformatted"
+          exit 1
+        fi
+
+  lint:go:
+    desc: golangci-lint across the workspace
+    cmds:
+      # No `command -v` probe: it is a POSIX builtin, so the guard itself broke
+      # on Windows. `task lint:go:install` documents the remedy and shows up in
+      # `task --list`, which is more discoverable than a wall of echo.
+      - for: *MODULES
+        cmd: golangci-lint run {{.ITEM}}/...
+
+  lint:go:install:
+    desc: Install golangci-lint (run once; it is not vendored)
+    cmds:
+      - go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
+    silent: true
+
+  lint:ts:
+    desc: TypeScript typecheck via bun
+    cmds:
+      - bun run typecheck
+
+  fmt:
+    desc: Format Go in place
+    cmds:
+      - gofmt -w agent pkg services
+      # Print whatever changed, so a commit does not contain unrelated
+      # reformatting discovered too late.
+      - gofmt -l agent pkg services
+
+  # ------------------------------------------------------------ database ---
+
+  migrate:
+    desc: Apply Atlas migrations to the local Postgres
+    cmds:
+      - atlas migrate apply --dir "file://infra/atlas/migrations" --url "{{.DATABASE_URL}}"
+
+  migrate:install:
+    desc: Install Atlas CLI (Windows instructions in docs/NEON-SETUP.md)
+    cmds:
+      # Atlas no longer supports `go install` for its CLI. Use its official,
+      # checksum-verified installer on Unix; Windows uses the published binary.
+      - '{{if eq OS "windows"}}echo "Install Atlas using docs/NEON-SETUP.md"{{else}}curl -sSf https://atlasgo.sh | sh -s -- -y{{end}}'
+    silent: true
+
+  migrate:diff:
+    desc: Diff infra/atlas/schema.sql into a new migration (NAME=add_users)
+    cmds:
+      - atlas migrate diff --name "{{.NAME}}" --dir "file://infra/atlas/migrations" --url "{{.DATABASE_URL}}"
+    requires:
+      vars: [NAME]
+
+  # ----------------------------------------------------------- contracts ---
+
+  proto:
+    desc: Regenerate service contracts from proto (requires buf)
+    cmds:
+      - buf generate
+
+  # ---------------------------------------------------------------- deps ---
+
+  tidy:
+    desc: go mod tidy across every module, then bun install
+    cmds:
+      - for: *MODULES
+        cmd: go -C {{.ITEM}} mod tidy
+      - bun install
+
+  # -------------------------------------------------------------- docker ---
+
+  docker:build:
+    desc: Build the service images
+    env:
+      # Stamped into the binary so a local image reports the same version the
+      # agent build does, instead of the Dockerfile's "dev" default.
+      SNIPWISE_VERSION: '{{.VERSION}}'
+    cmds:
+      - '{{.COMPOSE}} build api worker'
+
+  compose:config:
+    desc: Validate the compose file without starting anything
+    cmds:
+      - '{{.COMPOSE}} config --quiet'
+
+  # ------------------------------------------------------------- release ---
+
+  release:check:
+    desc: Validate the goreleaser config without publishing
+    cmds:
+      - goreleaser check
+
+  release:snapshot:
+    desc: Build local installers for every platform
+    cmds:
+      - goreleaser release --snapshot --clean
+
+  bundle:windows:
+    desc: Package the private local-first Windows test app (portable ZIP)
+    cmds:
+      - bash scripts/package-windows.sh

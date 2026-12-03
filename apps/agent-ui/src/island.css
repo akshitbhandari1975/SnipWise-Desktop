@@ -1,0 +1,14 @@
+html.island-document, .island-document body, .island-document #root { width: 100%; height: 100%; min-height: 0; margin: 0; overflow: hidden; background: var(--surface-soft, #08090b); }
+.island-root { width: 100%; height: 100dvh; overflow: hidden; background: var(--surface-soft, #08090b); }
+.island-handle { display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; height: 100%; min-height: 5px; padding: 0 18px; border: 0; background: #08090b; color: #f4f4f5; font: 600 11px "Bricolage Grotesque", sans-serif; white-space: nowrap; overflow: hidden; cursor: pointer; }
+.island-root[data-mode="edge"] .island-handle > * { opacity: 0; }
+.island-root[data-mode="peek"] .island-handle > * { animation: island-handle-in 180ms ease both; }
+.island-handle-dot { width: 4px; height: 4px; flex: none; background: #62646a; border-radius: 50%; }
+.island-handle-dot.is-saved { background: #83d5aa; box-shadow: 0 0 7px #83d5aa55; }
+.island-root .native-dock { animation: island-content-in 240ms ease 70ms both; }
+.island-root .native-dock .quick-shelf { border-radius: 0; padding-inline: 12px; }
+.island-root .native-dock .shelf-top { cursor: default; }
+.island-root .native-dock .shelf-top .shelf-icon:nth-child(-n+2) { display: none; }
+@keyframes island-handle-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes island-content-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) { .island-root *, .island-root .native-dock { animation: none !important; transition: none !important; } }

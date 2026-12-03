@@ -1,0 +1,31 @@
+# Fly.io config for the SnipWise control-plane API (accounts, devices,
+# entitlements). It never receives clipboard content. Deploy from the repo root:
+#   fly deploy --config infra/fly/api.fly.toml --dockerfile infra/dockerfiles/api.Dockerfile
+# Secrets (never commit them):
+#   fly secrets set SNIPWISE_DATABASE_URL=... SNIPWISE_GOOGLE_CLIENT_ID=...
+app = "snipwise-api"
+primary_region = "sin" # next to the Neon project in Singapore
+
+[build]
+  dockerfile = "infra/dockerfiles/api.Dockerfile"
+
+[env]
+  SNIPWISE_ADDR = "0.0.0.0:8080"
+  # Fly's edge always overwrites this header, so per-client rate limits see
+  # the real caller rather than the proxy.
+  SNIPWISE_CLIENT_IP_HEADER = "Fly-Client-IP"
+  SNIPWISE_BETA_MAX_DEVICES = "3"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    path = "/readyz"
+    timeout = "5s"

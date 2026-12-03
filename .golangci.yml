@@ -1,0 +1,82 @@
+# golangci-lint v2 configuration.
+#
+# Pinned here rather than left to defaults on purpose: "lint passes" is only
+# meaningful if the rule set is the same on every machine and in CI. A tool
+# upgrade that changes defaults must be a deliberate diff, not a surprise.
+
+version: "2"
+
+linters:
+  # The standard set: errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - bodyclose
+    - copyloopvar
+    - errorlint
+    - gocritic
+    - misspell
+    - nolintlint
+    - unconvert
+    - wastedassign
+  settings:
+    errcheck:
+      # Deferred Close and logging calls are the classic false positive, and
+      # this codebase deliberately discards the first in a defer.
+      check-blank: true
+      # Left off deliberately. op.Fields.Get returns a value whose concrete type
+      # is fixed by the same switch key that the assertion switches on, so the
+      # assertions in canonical.go cannot fail. Flagging them would mean either
+      # nolint noise or a panic-on-decode path, and both are worse than the
+      # "problem" being reported.
+      check-type-assertions: false
+      # Win32 Proc.Call exposes GetLastError as a third return even when the
+      # first return reports success. The adapter checks each Win32 status
+      # where failure affects correctness; checking that third value would
+      # misreport stale thread-local errors as failures.
+      exclude-functions:
+        - '(*syscall.LazyProc).Call'
+        - '(*syscall.Proc).Call'
+    errorlint:
+      # Requires %w and errors.Is/As instead of == and string matching. The
+      # sync and shutdown paths depend on error identity.
+      errorf: true
+      asserts: true
+      comparison: true
+    gocritic:
+      disabled-checks:
+        # The codebase documents interfaces by grouping them, and
+        # singleCaseSwitch is noisy on small type switches.
+        - singleCaseSwitch
+    misspell:
+      # US, not UK. "favorite" and "color" are not typos here: they are
+      # serialized values in the op wire format and the snip type registry
+      # (op.FieldFavorite, snipmodel.SnipTypeColor). Renaming them to
+      # "favourite"/"colour" would break every existing op signature.
+      locale: US
+    govet:
+      enable-all: true
+      disable:
+        # fieldalignment and shadow are style opinions, not correctness, and
+        # both fight the layout choices already made in pkg/op.
+        - fieldalignment
+        - shadow
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      # main() is allowed to os.Exit, and the agent's main is a thin
+      # wiring shim by design.
+      - path: cmd/
+        linters:
+          - errcheck
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  exclusions:
+    generated: lax

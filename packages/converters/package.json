@@ -1,0 +1,35 @@
+{
+  "name": "@snipwise/converters",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pure conversion functions for Snipwise (text, url, code, color, image).",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./text": "./src/text.ts",
+    "./url": "./src/url.ts",
+    "./code": "./src/code.ts",
+    "./color": "./src/color.ts",
+    "./image": "./src/image.ts",
+    "./registry": "./src/registry.ts",
+    "./types": "./src/types.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "test:watch": "bun test --watch",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "js-yaml": "^4.1.0",
+    "marked": "^14.1.3",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/js-yaml": "^4.0.9",
+    "@types/qrcode": "^1.5.5",
+    "typescript": "^5.6.3"
+  }
+}

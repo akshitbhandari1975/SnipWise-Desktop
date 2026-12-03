@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "agent-ui",
+      "runtimeExecutable": "bun",
+      "runtimeArgs": ["run", "--cwd", "apps/agent-ui", "dev", "--port", "5174", "--strictPort"],
+      "port": 5174
+    }
+  ]
+}

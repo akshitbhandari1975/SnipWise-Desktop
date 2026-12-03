@@ -1,0 +1,28 @@
+# Normalize line endings in the repository; check out with native endings.
+# This repo is developed on Windows and macOS, so checked-in files must not
+# carry CRLF or the two platforms will fight over diffs forever.
+* text=auto eol=lf
+
+# Binary assets are never line-ending normalized.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.pdf binary
+*.mp4 binary
+*.zip binary
+*.gz binary
+
+# Lockfiles: keep LF so bun/pnpm/go all agree.
+bun.lock text eol=lf
+go.sum text eol=lf
+
+# Windows scripts must keep CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

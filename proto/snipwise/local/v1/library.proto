@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package snipwise.local.v1;
+
+// The loopback bridge is private to one signed-in desktop session.
+// These payloads never travel to a Snipwise service.
+message LocalSnip {
+  string id = 1;
+  string type = 2;
+  string title = 3;
+  string content = 4;
+  string folder_id = 5;
+  bool pinned = 6;
+  bool favorite = 7;
+  int64 created_at_ms = 8;
+  repeated string labels = 9;
+}
+
+message LocalFolder {
+  string id = 1;
+  string name = 2;
+  string parent_id = 3;
+}
+
+message LibrarySnapshot {
+  repeated LocalSnip snips = 1;
+  repeated LocalFolder folders = 2;
+}
+
+message UpdateFlagRequest { bool value = 1; }
+message CreateFolderRequest {
+  string name = 1;
+  string parent_id = 2;
+}
+message MoveSnipRequest { string folder_id = 1; }
+message LabelRequest { string label = 1; }
+message RenameSnipRequest { string title = 1; }

@@ -1,0 +1,30 @@
+syntax = "proto3";
+package snipwise.nearby.v1;
+
+// Hello is signed by a fresh session identity. Identity is authenticated only
+// when both users compare the transcript-derived verification code.
+message Hello { uint32 version = 1; bytes exchange_key = 2; bytes signing_key = 3; bytes random = 4; bytes signature = 5; }
+message Envelope { bytes nonce = 1; bytes ciphertext = 2; bytes signature = 3; uint64 sequence = 4; }
+message Transfer {
+ string kind = 1;
+ string snip_type = 2;
+ string title = 3;
+ string content = 4;
+ bytes image = 5;
+ uint32 size = 6;
+}
+message Peer { string address = 1; string name = 2; }
+message Discovery { uint32 version = 1; bool query = 2; uint32 port = 3; string name = 4; }
+message NearbyStatus {
+ bool receiving = 1;
+ string address = 2;
+ string phase = 3;
+ string verification = 4;
+ string snip_type = 5;
+ uint32 size = 6;
+ string error = 7;
+ bool sending = 8;
+ string session_id = 9;
+}
+message PeerList { repeated Peer peers = 1; }
+message NearbyRequest { string address = 1; string snip_id = 2; bool accept = 3; string session_id = 4; }

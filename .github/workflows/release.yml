@@ -1,0 +1,64 @@
+name: legacy release preview
+
+# The original GoReleaser config does not package the embedded www/ UI or the
+# signed beta update manifest. This legacy workflow may only build snapshots.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  goreleaser:
+    name: native installers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Run goreleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          args: release --snapshot --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  cloud:
+    name: service images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Publish api
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/dockerfiles/api.Dockerfile
+          push: false
+          tags: |
+            ghcr.io/${{ github.repository }}/api:${{ github.ref_name }}
+            ghcr.io/${{ github.repository }}/api:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Publish worker
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/dockerfiles/worker.Dockerfile
+          push: false
+          tags: |
+            ghcr.io/${{ github.repository }}/worker:${{ github.ref_name }}
+            ghcr.io/${{ github.repository }}/worker:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

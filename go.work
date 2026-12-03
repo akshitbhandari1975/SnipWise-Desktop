@@ -1,0 +1,10 @@
+go 1.26.0
+
+use (
+	./agent
+	./gen/go
+	./pkg
+	./services/api
+	./services/sync-gw
+	./services/worker
+)

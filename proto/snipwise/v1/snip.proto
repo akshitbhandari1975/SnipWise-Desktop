@@ -1,0 +1,107 @@
+syntax = "proto3";
+
+package snipwise.v1;
+
+// IMPORTANT: this is the *service* contract, not the sync wire format.
+//
+// Sync ops deliberately do NOT use protobuf. They are signed, and an Ed25519
+// signature covers exact bytes, so the op encoding must be a fixed-order binary
+// format that is byte-identical on every device and every Go version. That
+// format lives in pkg/op/canonical.go and is not negotiable. Using protobuf
+// here for sync would put a field-ordering change behind a signature break.
+//
+// These messages describe what the control plane may see and return: metadata,
+// identity, entitlements. See PROJECT.md §4.2.
+
+// SnipType is the auto-detected classification of a captured item. The numbers
+// are pinned to the wire values in pkg/snipmodel and must not be reordered.
+enum SnipType {
+  SNIP_TYPE_UNSPECIFIED = 0;
+  SNIP_TYPE_TEXT = 1;
+  SNIP_TYPE_CODE = 2;
+  SNIP_TYPE_LINK = 3;
+  SNIP_TYPE_COLOR = 4;
+  SNIP_TYPE_IMAGE = 5;
+}
+
+// Snip is a captured clipboard item as the control plane may describe it.
+//
+// Note what is absent: there is no content field. The server never receives
+// clipboard content, so there is nothing for it to expose. Full content
+// reaches the console only after the browser decrypts it client-side.
+message Snip {
+  string id = 1;
+  SnipType type = 2;
+  string title = 3;
+  int64 created_at_ms = 4;
+  int64 updated_at_ms = 5;
+  int64 byte_size = 6;
+  string folder_id = 7;
+  bool pinned = 8;
+  bool deleted = 9;
+  // BlobRef is a "sha256:<hex>" content address, or empty. It is an address,
+  // not a location: only the device holding the key can read what is behind it.
+  string blob_ref = 10;
+}
+
+message Folder {
+  string id = 1;
+  string name = 2;
+  string parent_id = 3;
+  string color = 4;
+  int32 sort_order = 5;
+  bool deleted = 6;
+}
+
+// Device is a paired machine. PublicKey is Ed25519 and is what lets the server
+// verify op authorship; the private key never leaves the device.
+message Device {
+  string id = 1;
+  string name = 2;
+  string os = 3;
+  string app_version = 4;
+  int64 last_seen_ms = 5;
+  int64 paired_at_ms = 6;
+}
+
+// Entitlements is the plan's hard limits.
+//
+// Devices and retention are the two meters the server can actually enforce
+// without decrypting anything. max_bytes is only meaningful on the paid tier,
+// where blob uploads are proxied and therefore measurable; on the free tier
+// the user's bytes live in their own storage and the server cannot see them,
+// so no byte limit is claimed here. See PROJECT.md §9.1.
+message Entitlements {
+  Plan plan = 1;
+  int32 max_devices = 2;
+  int32 retention_days = 3;
+  int64 max_bytes = 4;
+  bool ai_actions = 5;
+  bool semantic_search = 6;
+}
+
+enum Plan {
+  PLAN_UNSPECIFIED = 0;
+  PLAN_FREE = 1;
+  PLAN_PRO = 2;
+  PLAN_TEAMS = 3;
+}
+
+message EntitlementsRequest {}
+
+message EntitlementsResponse {
+  Entitlements entitlements = 1;
+}
+
+// RegisterDevice exchanges a freshly generated Ed25519 public key for a device
+// id. The key is registered, not the device: a lost key means a lost identity.
+message RegisterDeviceRequest {
+  string name = 1;
+  string os = 2;
+  string app_version = 3;
+  bytes ed25519_public_key = 4;
+}
+
+message RegisterDeviceResponse {
+  Device device = 1;
+}

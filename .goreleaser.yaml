@@ -1,0 +1,80 @@
+# Snipwise native installers.
+#
+# The agent is a native binary, never a container: a container cannot reach the
+# OS clipboard, own a tray icon, or hold a global hotkey. See PROJECT.md §3.
+
+version: 2
+
+project_name: snipwise
+
+before:
+  hooks:
+    - go mod download
+
+builds:
+  - id: snipwise-agent
+    main: ./agent/cmd/snipwise-agent
+    binary: snipwise-agent
+    # No CGO: the agent core cross-compiles for Windows from any machine.
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - windows
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      # Linux desktop builds are not a phase 2 deliverable. Keeping the entry
+      # here costs nothing and makes the omission explicit rather than an
+      # accident someone later "fixes" without a tray implementation.
+      - goos: linux
+        goarch: arm64
+    ldflags:
+      # Fully qualified target: the var lives in internal/app, not main.
+      # An unknown -X symbol is ignored silently, so a typo here ships an
+      # agent that reports "dev" forever.
+      - -s -w -X github.com/snipwise/agent/internal/app.Version={{.Version}}
+    # GoReleaser must run gofmt-clean or the build is refused.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: agent
+    ids: [snipwise-agent]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    formats: [zip]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+
+# Windows packaging (MSI/NSIS) arrives in phase 2, once there is a signed
+# binary to package and the codesigning secrets exist. GoReleaser's nFPM
+# config lands here rather than in a TODO comment somewhere else, because a
+# commented-out block is invisible and a stub config is checkable.
+nfpms:
+  - id: agent
+    ids: [snipwise-agent]
+    package_name: snipwise
+    vendor: Snipwise
+    homepage: https://snipwise.app
+    license: MIT
+    formats:
+      - msi
+      - nsi
+    bindir: /
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"

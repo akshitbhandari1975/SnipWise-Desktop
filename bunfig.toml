@@ -1,0 +1,12 @@
+[install]
+# Snipwise runs the frontend build inside the Go agent's embedded webview, so
+# the bundle must be self-contained and must not assume a dev server.
+exact = false
+
+[install.cache]
+disable = false
+disableManifest = false
+
+[test]
+# Tests live in packages/*/tests and *.test.ts next to sources.
+coverage = false

@@ -1,0 +1,308 @@
+name: windows beta release
+
+# Every push to main gets a monotonically increasing beta patch number.
+# Publishing needs the release secrets documented in AUTO-UPDATE.md.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-beta-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.0"
+      - uses: arduino/setup-task@v2
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          version: 3.x
+
+      - name: Choose update version
+        id: version
+        shell: bash
+        run: |
+          version="0.3.$((GITHUB_RUN_NUMBER + 2))"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "SNIPWISE_RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Check release credentials
+        id: credentials
+        shell: pwsh
+        env:
+          RELEASE_TOKEN: ${{ secrets.SNIPWISE_RELEASE_TOKEN }}
+          UPDATE_KEY: ${{ secrets.SNIPWISE_UPDATE_SIGNING_KEY }}
+          ESIGNER_USERNAME: ${{ secrets.SNIPWISE_ESIGNER_USERNAME }}
+          ESIGNER_PASSWORD: ${{ secrets.SNIPWISE_ESIGNER_PASSWORD }}
+          ESIGNER_CREDENTIAL_ID: ${{ secrets.SNIPWISE_ESIGNER_CREDENTIAL_ID }}
+          ESIGNER_TOTP_SECRET: ${{ secrets.SNIPWISE_ESIGNER_TOTP_SECRET }}
+          PUBLICATION_ENABLED: ${{ vars.SNIPWISE_BETA_RELEASE_ENABLED }}
+        run: |
+          $required = @($env:RELEASE_TOKEN, $env:UPDATE_KEY) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          $signer = @($env:ESIGNER_USERNAME, $env:ESIGNER_PASSWORD, $env:ESIGNER_CREDENTIAL_ID, $env:ESIGNER_TOTP_SECRET) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          if ($required.Count -ne 0 -and $required.Count -ne 2) {
+            throw 'Set both SNIPWISE_RELEASE_TOKEN and SNIPWISE_UPDATE_SIGNING_KEY.'
+          }
+          if ($signer.Count -ne 0 -and $signer.Count -ne 4) {
+            throw 'Set all four optional eSigner secrets or none.'
+          }
+          if ($env:PUBLICATION_ENABLED -ne 'true') {
+            "enabled=false" >> $env:GITHUB_OUTPUT
+            "authenticode=false" >> $env:GITHUB_OUTPUT
+            "### Review candidate only`nPublic release is disabled until the owner finishes testing." >> $env:GITHUB_STEP_SUMMARY
+          } elseif ($required.Count -ne 2) {
+            throw 'Publication requires the cross-repository release token and update-manifest signing key.'
+          } else {
+            "enabled=true" >> $env:GITHUB_OUTPUT
+            "authenticode=$($signer.Count -eq 4)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+            if ($signer.Count -eq 0) {
+              "### Unsigned Windows beta`nThe owner approved unsigned installers for the first draft. Update manifests remain signed and verified." >> $env:GITHUB_STEP_SUMMARY
+            }
+          }
+
+      - name: Install dependencies and run quality gates
+        shell: bash
+        run: |
+          bun install --frozen-lockfile
+          task lint:go:install
+          export PATH="$(cygpath -u "$(go env GOPATH)")/bin:$PATH"
+          task test
+          task lint
+
+      - name: Install Inno Setup and obtain WebView2 bootstrapper
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          $bootstrapper = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebView2Setup.exe'
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $bootstrapper
+          $signature = Get-AuthenticodeSignature $bootstrapper
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            throw 'WebView2 bootstrapper is not signed by Microsoft'
+          }
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler missing' }
+          "SNIPWISE_WEBVIEW2_BOOTSTRAPPER=$bootstrapper" >> $env:GITHUB_ENV
+          "SNIPWISE_ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Build release bundle
+        shell: bash
+        env:
+          SNIPWISE_RELEASE_LOCAL_ONLY: "1"
+          SNIPWISE_UPDATE_PUBLIC_KEY: DHB9XOUId9hsmtxpqymdlUO8AWWWkOVcz0OHKA+pSVw=
+          SNIPWISE_UPDATE_REPOSITORY: AkshitBhandariCodes/DownloadSnipWise
+        run: bash scripts/package-windows-release.sh
+
+      - name: Sign application executable
+        if: steps.credentials.outputs.authenticode == 'true'
+        uses: SSLcom/esigner-codesign@b7f8ff36fc0de8690fbbab8e5b4421d29802f747
+        with:
+          command: sign
+          username: ${{ secrets.SNIPWISE_ESIGNER_USERNAME }}
+          password: ${{ secrets.SNIPWISE_ESIGNER_PASSWORD }}
+          credential_id: ${{ secrets.SNIPWISE_ESIGNER_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.SNIPWISE_ESIGNER_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/dist/SnipWise-${{ steps.version.outputs.version }}/SnipWise.exe
+          override: 'true'
+          clean_logs: 'true'
+          environment_name: PROD
+
+      - name: Verify application publisher signature
+        if: steps.credentials.outputs.authenticode == 'true'
+        shell: pwsh
+        run: |
+          $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse |
+            Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signTool) { throw 'Windows SDK SignTool is missing' }
+          "SNIPWISE_SIGNTOOL=$signTool" >> $env:GITHUB_ENV
+          $executable = "dist/SnipWise-$env:SNIPWISE_RELEASE_VERSION/SnipWise.exe"
+          & $signTool verify /pa $executable
+          if ($LASTEXITCODE -ne 0) { throw 'Application code signature verification failed' }
+
+      - name: Build installer
+        shell: bash
+        run: |
+          export SNIPWISE_WEBVIEW2_BOOTSTRAPPER="$(cygpath -u "$SNIPWISE_WEBVIEW2_BOOTSTRAPPER")"
+          export SNIPWISE_ISCC="$(cygpath -u "$SNIPWISE_ISCC")"
+          bash scripts/build-windows-installer.sh
+
+      - name: Sign installer
+        if: steps.credentials.outputs.authenticode == 'true'
+        uses: SSLcom/esigner-codesign@b7f8ff36fc0de8690fbbab8e5b4421d29802f747
+        with:
+          command: sign
+          username: ${{ secrets.SNIPWISE_ESIGNER_USERNAME }}
+          password: ${{ secrets.SNIPWISE_ESIGNER_PASSWORD }}
+          credential_id: ${{ secrets.SNIPWISE_ESIGNER_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.SNIPWISE_ESIGNER_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}/dist/installer/${{ steps.version.outputs.version }}/SnipWise-Setup-${{ steps.version.outputs.version }}-x64.exe
+          override: 'true'
+          clean_logs: 'true'
+          environment_name: PROD
+
+      - name: Verify installer publisher signature
+        if: steps.credentials.outputs.authenticode == 'true'
+        shell: pwsh
+        run: |
+          $installer = "dist/installer/$env:SNIPWISE_RELEASE_VERSION/SnipWise-Setup-$env:SNIPWISE_RELEASE_VERSION-x64.exe"
+          & $env:SNIPWISE_SIGNTOOL verify /pa $installer
+          if ($LASTEXITCODE -ne 0) { throw 'Installer code signature verification failed' }
+
+      - name: Sign and verify final update bytes
+        if: steps.credentials.outputs.enabled == 'true'
+        shell: bash
+        env:
+          UPDATE_KEY: ${{ secrets.SNIPWISE_UPDATE_SIGNING_KEY }}
+        run: |
+          installer="dist/installer/$SNIPWISE_RELEASE_VERSION/SnipWise-Setup-$SNIPWISE_RELEASE_VERSION-x64.exe"
+          keyfile="$(cygpath -u "$RUNNER_TEMP")/snipwise-update.key"
+          printf '%s\n' "$UPDATE_KEY" > "$keyfile"
+          trap 'rm -f "$keyfile"' EXIT
+          (cd "dist/installer/$SNIPWISE_RELEASE_VERSION" && sha256sum "$(basename "$installer")" > "$(basename "$installer").sha256")
+          go run ./agent/cmd/snipwise-update-manifest sign "$SNIPWISE_RELEASE_VERSION" "$installer" "$keyfile"
+          go run ./agent/cmd/snipwise-update-manifest verify "$SNIPWISE_RELEASE_VERSION" "$installer" DHB9XOUId9hsmtxpqymdlUO8AWWWkOVcz0OHKA+pSVw=
+          (cd "dist/installer/$SNIPWISE_RELEASE_VERSION" && sha256sum -c "$(basename "$installer").sha256")
+
+      - name: Smoke-test clean per-user installation
+        if: steps.credentials.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $installer = (Resolve-Path "dist/installer/$env:SNIPWISE_RELEASE_VERSION/SnipWise-Setup-$env:SNIPWISE_RELEASE_VERSION-x64.exe").Path
+          $installLog = Join-Path $env:RUNNER_TEMP 'snipwise-install.log'
+          $arguments = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', '/NORESTARTAPPLICATIONS', '/NoLaunch=1', "/LOG=$installLog")
+          $process = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+          if (Test-Path $installLog) { Get-Content $installLog }
+          if ($process.ExitCode -ne 0) { throw "Silent installation failed with exit code $($process.ExitCode)" }
+          $installed = Join-Path $env:LOCALAPPDATA 'Programs\SnipWise\SnipWise.exe'
+          $bundled = "dist/SnipWise-$env:SNIPWISE_RELEASE_VERSION/SnipWise.exe"
+          if (-not (Test-Path $installed) -or -not (Test-Path (Join-Path (Split-Path $installed) 'www\index.html'))) {
+            throw 'Installer did not write the application and UI bundle'
+          }
+          if ((Get-FileHash $installed).Hash -ne (Get-FileHash $bundled).Hash) { throw 'Installed executable differs from release bundle' }
+
+      - name: Upload installer smoke log
+        if: always() && steps.credentials.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-smoke-${{ steps.version.outputs.version }}
+          path: ${{ runner.temp }}/snipwise-install.log
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-beta-${{ steps.version.outputs.version }}
+          path: dist/installer/${{ steps.version.outputs.version }}/*
+          if-no-files-found: error
+
+      - name: Publish verified prerelease
+        if: steps.credentials.outputs.enabled == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.SNIPWISE_RELEASE_TOKEN }}
+        run: |
+          tag="beta-$SNIPWISE_RELEASE_VERSION"
+          repo="AkshitBhandariCodes/DownloadSnipWise"
+          asset_dir="dist/installer/$SNIPWISE_RELEASE_VERSION"
+          installer_name="SnipWise-Setup-$SNIPWISE_RELEASE_VERSION-x64.exe"
+          notes_file="$(cygpath -u "$RUNNER_TEMP")/snipwise-release-notes.md"
+          gh --version
+          cat > "$notes_file" <<EOF
+          SnipWise $SNIPWISE_RELEASE_VERSION first-draft beta
+
+          Install this version to receive future beta updates in the app. Local clipboard capture and history work without sign-in. Account, Google Drive sync, and Nearby sharing are excluded from this draft. Inline shortcuts are on by default for new installations. Windows may show a warning while installers are unsigned.
+
+          Update source commit: $GITHUB_SHA
+          EOF
+
+          retry_api() {
+            local description="$1"
+            shift
+            local attempt
+            for attempt in 1 2 3 4; do
+              if "$@"; then return 0; fi
+              if [[ "$attempt" == 4 ]]; then
+                echo "$description failed after $attempt attempts" >&2
+                return 1
+              fi
+              echo "$description failed on attempt $attempt; retrying after $((attempt * 10)) seconds" >&2
+              sleep $((attempt * 10))
+            done
+          }
+
+          release_exists() { gh release view "$tag" --repo "$repo" >/dev/null 2>&1; }
+
+          # GitHub can return HTTP 500 after persisting a release. Re-check after
+          # every failed create so a retry resumes instead of colliding with it.
+          if ! release_exists; then
+            created=false
+            for attempt in 1 2 3 4; do
+              if gh release create "$tag" --repo "$repo" --target main --prerelease --latest=false --title "SnipWise $SNIPWISE_RELEASE_VERSION beta" --notes-file "$notes_file"; then
+                created=true
+                break
+              fi
+              if release_exists; then
+                echo "Create returned an error, but $tag now exists; resuming publication."
+                created=true
+                break
+              fi
+              if [[ "$attempt" != 4 ]]; then sleep $((attempt * 10)); fi
+            done
+            [[ "$created" == true ]] || { echo "Unable to create or recover $tag" >&2; exit 1; }
+          fi
+
+          release_json="$(retry_api "Read release metadata" gh release view "$tag" --repo "$repo" --json tagName,name,isDraft,isPrerelease,body,targetCommitish)"
+          printf '%s' "$release_json" | jq -e \
+            --arg tag "$tag" \
+            --arg title "SnipWise $SNIPWISE_RELEASE_VERSION beta" \
+            --arg sha "$GITHUB_SHA" \
+            '.tagName == $tag and .name == $title and (.isDraft | not) and .isPrerelease and .targetCommitish == "main" and (.body | contains("Update source commit: " + $sha))' >/dev/null || {
+              echo "Refusing to overwrite conflicting release $tag" >&2
+              exit 1
+            }
+
+          retry_api "Refresh release metadata" gh release edit "$tag" --repo "$repo" --target main --prerelease --latest=false --title "SnipWise $SNIPWISE_RELEASE_VERSION beta" --notes-file "$notes_file"
+          retry_api "Upload release assets" gh release upload "$tag" \
+            "$asset_dir/$installer_name" \
+            "$asset_dir/$installer_name.sha256" \
+            "$asset_dir/snipwise-update.json" \
+            "$asset_dir/snipwise-update.json.sig" \
+            --repo "$repo" --clobber
+
+          assets_json="$(retry_api "Read release assets" gh release view "$tag" --repo "$repo" --json assets --jq '.assets')"
+          printf '%s' "$assets_json" | jq -e \
+            --arg installer "$installer_name" \
+            'map(.name) | sort == ([$installer, ($installer + ".sha256"), "snipwise-update.json", "snipwise-update.json.sig"] | sort)' >/dev/null || {
+              echo "Release asset set is incomplete or unexpected" >&2
+              exit 1
+            }
+
+          downloaded=false
+          for attempt in 1 2 3 4; do
+            verify_dir="$(cygpath -u "$RUNNER_TEMP")/release-verify-$attempt"
+            mkdir -p "$verify_dir"
+            if gh release download "$tag" --repo "$repo" --dir "$verify_dir"; then
+              downloaded=true
+              break
+            fi
+            if [[ "$attempt" != 4 ]]; then sleep $((attempt * 10)); fi
+          done
+          [[ "$downloaded" == true ]] || { echo "Unable to download published assets for verification" >&2; exit 1; }
+
+          cmp "$asset_dir/$installer_name" "$verify_dir/$installer_name"
+          cmp "$asset_dir/$installer_name.sha256" "$verify_dir/$installer_name.sha256"
+          cmp "$asset_dir/snipwise-update.json" "$verify_dir/snipwise-update.json"
+          cmp "$asset_dir/snipwise-update.json.sig" "$verify_dir/snipwise-update.json.sig"
+          (cd "$verify_dir" && sha256sum -c "$installer_name.sha256")
+          go run ./agent/cmd/snipwise-update-manifest verify "$SNIPWISE_RELEASE_VERSION" "$verify_dir/$installer_name" DHB9XOUId9hsmtxpqymdlUO8AWWWkOVcz0OHKA+pSVw=

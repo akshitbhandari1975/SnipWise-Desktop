@@ -1,0 +1,109 @@
+# Snipwise local development stack.
+#
+# These are the CLOUD services only. The desktop agent is not here and never
+# will be: a container cannot touch the OS clipboard, own a tray icon, or hold
+# a global hotkey. It ships as a signed native installer via GoReleaser. See
+# PROJECT.md §3.
+#
+# MinIO stands in for S3-compatible storage so the s3 adapter can be developed
+# against a local endpoint before Cloudflare R2 exists in production.
+
+name: snipwise
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: snipwise
+      POSTGRES_PASSWORD: snipwise
+      POSTGRES_DB: snipwise
+      # Postgres 16 defaults checksums on, which is what we want in
+      # production too; setting it explicitly keeps dev and prod comparable.
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U snipwise -d snipwise"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Bounded memory with LRU eviction: this cache must be rebuildable, and an
+    # unbounded container that OOMs the host helps nobody.
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: snipwise
+      MINIO_ROOT_PASSWORD: snipwise-local-secret
+    ports:
+      - "9000:9000" # S3 API
+      - "9001:9001" # console
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: ../..
+      dockerfile: infra/dockerfiles/api.Dockerfile
+      # Without this the image always reports "dev" and a bug report cannot be
+      # tied to a build. task docker:build sets it from git describe.
+      args:
+        VERSION: ${SNIPWISE_VERSION:-dev}
+    restart: unless-stopped
+    environment:
+      SNIPWISE_ADDR: ":8080"
+      SNIPWISE_DATABASE_URL: "postgres://snipwise:snipwise@postgres:5432/snipwise?sslmode=disable"
+      SNIPWISE_REDIS_URL: "redis://redis:6379"
+      SNIPWISE_S3_ENDPOINT: "http://minio:9000"
+      SNIPWISE_S3_BUCKET: "snipwise-dev"
+      SNIPWISE_LOG_LEVEL: "debug"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ../..
+      dockerfile: infra/dockerfiles/worker.Dockerfile
+      args:
+        VERSION: ${SNIPWISE_VERSION:-dev}
+    restart: unless-stopped
+    environment:
+      SNIPWISE_DATABASE_URL: "postgres://snipwise:snipwise@postgres:5432/snipwise?sslmode=disable"
+      SNIPWISE_REDIS_URL: "redis://redis:6379"
+      SNIPWISE_LOG_LEVEL: "debug"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  minio-data:
